@@ -1,0 +1,1214 @@
+// Velocity CRM --- Prisma schema (PostgreSQL)
+// Multi-tenant CRM & Sales management platform.
+// Every tenant-owned record carries organizationId and is always queried with it.
+
+generator client {
+  provider      = "prisma-client-js"
+  // "native" covers local development and the Linux build container; the runtime
+  // image used by Enzonic Deploy is Debian with OpenSSL 1.1.x.
+  binaryTargets = ["native", "debian-openssl-1.1.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Identity, auth & platform
+// ---------------------------------------------------------------------------
+
+model User {
+  id                  String    @id @default(cuid())
+  email               String    @unique
+  passwordHash        String
+  firstName           String
+  lastName            String
+  avatarUrl           String?
+  phone               String?
+  jobTitle            String?
+  timezone            String    @default("UTC")
+  locale              String    @default("en-US")
+  isSuperAdmin        Boolean   @default(false)
+  emailVerifiedAt     DateTime?
+  twoFactorEnabled    Boolean   @default(false)
+  twoFactorSecret     String?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
+  lastLoginAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  sessions               Session[]
+  memberships            OrganizationMember[]
+  invitationsSent        Invitation[]            @relation("InvitationInviter")
+  passwordResetTokens    PasswordResetToken[]
+  emailVerificationTokens EmailVerificationToken[]
+  twoFactorChallenges    TwoFactorChallenge[]
+  twoFactorRecoveryCodes TwoFactorRecoveryCode[]
+  loginHistory           LoginHistory[]
+  preference             UserPreference?
+  ownedLeads             Lead[]                  @relation("LeadOwner")
+  createdLeads           Lead[]                  @relation("LeadCreator")
+  convertedLeads         Lead[]                  @relation("LeadConverter")
+  ownedContacts          Contact[]               @relation("ContactOwner")
+  createdContacts        Contact[]               @relation("ContactCreator")
+  ownedCompanies         Company[]               @relation("CompanyOwner")
+  createdCompanies       Company[]               @relation("CompanyCreator")
+  ownedDeals             Deal[]                  @relation("DealOwner")
+  createdDeals           Deal[]                  @relation("DealCreator")
+  assignedActivities     Activity[]              @relation("ActivityAssignee")
+  createdActivities      Activity[]              @relation("ActivityCreator")
+  assignedTasks          Task[]                  @relation("TaskAssignee")
+  createdTasks           Task[]                  @relation("TaskCreator")
+  taskComments           TaskComment[]
+  ownedEvents            CalendarEvent[]         @relation("EventOwner")
+  eventAttendees         EventAttendee[]
+  notes                  Note[]
+  attachments            Attachment[]
+  quotes                 Quote[]
+  emails                 Email[]
+  emailTemplates         EmailTemplate[]
+  emailSignatures        EmailSignature[]
+  notifications          Notification[]
+  automations            Automation[]
+  auditLogs              AuditLog[]
+  savedReports           SavedReport[]
+  managedTeams           Team[]                  @relation("TeamManager")
+  teamMemberships        TeamMember[]
+  salesTargets           SalesTarget[]
+  stageChanges           DealStageHistory[]
+}
+
+model Session {
+  id                   String    @id @default(cuid())
+  tokenHash            String    @unique
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeOrganizationId String?
+  ipAddress            String?
+  userAgent            String?
+  expiresAt            DateTime
+  revokedAt            DateTime?
+  lastSeenAt           DateTime  @default(now())
+  createdAt            DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model LoginHistory {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  email     String
+  success   Boolean
+  ipAddress String?
+  userAgent String?
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([email, createdAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model TwoFactorChallenge {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model TwoFactorRecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model UserPreference {
+  userId            String   @id
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  theme             String   @default("SYSTEM")
+  sidebarCollapsed  Boolean  @default(false)
+  accent            String   @default("violet")
+  density           String   @default("comfortable")
+  dashboardWidgets  String   @default("[]")
+  notificationPrefs String   @default("{}")
+  recentSearches    String   @default("[]")
+  updatedAt         DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Organizations, membership, roles & permissions
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id                          String   @id @default(cuid())
+  name                        String
+  slug                        String   @unique
+  logoUrl                     String?
+  email                       String?
+  phone                       String?
+  website                     String?
+  industry                    String?
+  addressLine1                String?
+  addressLine2                String?
+  city                        String?
+  state                       String?
+  country                     String?
+  postalCode                  String?
+  currency                    String   @default("USD")
+  timezone                    String   @default("UTC")
+  dateFormat                  String   @default("MMM d, yyyy")
+  fiscalYearStart             Int      @default(1)
+  isDemo                      Boolean  @default(false)
+  scoringWarmThreshold        Int      @default(30)
+  scoringHotThreshold         Int      @default(60)
+  sessionDurationHours        Int      @default(168)
+  passwordMinLength           Int      @default(8)
+  passwordRequireNumber       Boolean  @default(true)
+  passwordRequireMixedCase    Boolean  @default(false)
+  maxLoginAttempts            Int      @default(5)
+  lockoutMinutes              Int      @default(15)
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  members             OrganizationMember[]
+  roles               Role[]
+  invitations         Invitation[]
+  teams               Team[]
+  leads               Lead[]
+  contacts            Contact[]
+  companies           Company[]
+  pipelines           Pipeline[]
+  deals               Deal[]
+  activities          Activity[]
+  tasks               Task[]
+  calendarEvents      CalendarEvent[]
+  notes               Note[]
+  attachments         Attachment[]
+  products            Product[]
+  quotes              Quote[]
+  emails              Email[]
+  emailTemplates      EmailTemplate[]
+  emailSignatures     EmailSignature[]
+  smtpConfig          SmtpConfig?
+  notifications       Notification[]
+  automations         Automation[]
+  automationExecutions AutomationExecution[]
+  customFields        CustomField[]
+  tags                Tag[]
+  scoringRules        LeadScoringRule[]
+  auditLogs           AuditLog[]
+  savedReports        SavedReport[]
+  lookupOptions       LookupOption[]
+  salesTargets        SalesTarget[]
+  counters            Counter[]
+}
+
+model OrganizationMember {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleId         String
+  role           Role         @relation(fields: [roleId], references: [id])
+  status         String       @default("ACTIVE")
+  title          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model Role {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  description    String?
+  isSystem       Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  permissions RolePermission[]
+  members     OrganizationMember[]
+  invitations Invitation[]
+
+  @@unique([organizationId, name])
+}
+
+model Permission {
+  id          String           @id
+  module      String
+  action      String
+  description String
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model Invitation {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  email          String
+  roleId         String
+  role           Role         @relation(fields: [roleId], references: [id])
+  invitedById    String?
+  invitedBy      User?        @relation("InvitationInviter", fields: [invitedById], references: [id], onDelete: SetNull)
+  tokenHash      String       @unique
+  status         String       @default("PENDING")
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, status])
+}
+
+model Team {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  description    String?
+  managerId      String?
+  manager        User?        @relation("TeamManager", fields: [managerId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  members TeamMember[]
+  leads   Lead[]
+  targets SalesTarget[]
+
+  @@unique([organizationId, name])
+}
+
+model TeamMember {
+  teamId   String
+  userId   String
+  team     Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt DateTime @default(now())
+
+  @@id([teamId, userId])
+}
+
+model Counter {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  key            String
+  value          Int          @default(0)
+
+  @@unique([organizationId, key])
+}
+
+// ---------------------------------------------------------------------------
+// CRM core: leads, contacts, companies, pipelines, deals
+// ---------------------------------------------------------------------------
+
+model Lead {
+  id                    String       @id @default(cuid())
+  organizationId        String
+  organization          Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  leadNumber            String
+  firstName             String
+  lastName              String
+  email                 String?
+  phone                 String?
+  mobile                String?
+  companyName           String?
+  jobTitle              String?
+  website               String?
+  address               String?
+  city                  String?
+  state                 String?
+  country               String?
+  industry              String?
+  source                String?
+  status                String       @default("New")
+  rating                String       @default("COLD")
+  score                 Int          @default(0)
+  ownerId               String?
+  owner                 User?        @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  teamId                String?
+  team                  Team?        @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  estimatedBudget       Float?
+  expectedPurchaseDate  DateTime?
+  description           String?
+  convertedContactId    String?      @unique
+  convertedContact      Contact?     @relation("LeadConvertedContact", fields: [convertedContactId], references: [id], onDelete: SetNull)
+  convertedCompanyId    String?      @unique
+  convertedCompany      Company?     @relation("LeadConvertedCompany", fields: [convertedCompanyId], references: [id], onDelete: SetNull)
+  convertedDealId       String?      @unique
+  convertedDeal         Deal?        @relation("LeadConvertedDeal", fields: [convertedDealId], references: [id], onDelete: SetNull)
+  convertedAt           DateTime?
+  convertedById         String?
+  convertedBy           User?        @relation("LeadConverter", fields: [convertedById], references: [id], onDelete: SetNull)
+  createdById           String?
+  createdBy             User?        @relation("LeadCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+  deletedAt             DateTime?
+
+  activities    Activity[]
+  tasks         Task[]
+  notes         Note[]
+  attachments   Attachment[]
+  emails        Email[]
+  calendarEvents CalendarEvent[]
+  deals         Deal[]         @relation("DealLead")
+
+  @@unique([organizationId, leadNumber])
+  @@index([organizationId, status])
+  @@index([organizationId, ownerId])
+  @@index([organizationId, deletedAt])
+  @@index([organizationId, email])
+  @@index([organizationId, createdAt])
+}
+
+model Contact {
+  id                String       @id @default(cuid())
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  contactNumber     String
+  firstName         String
+  lastName          String
+  email             String?
+  secondaryEmail    String?
+  phone             String?
+  mobile            String?
+  jobTitle          String?
+  department        String?
+  companyId         String?
+  company           Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  ownerId           String?
+  owner             User?        @relation("ContactOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  address           String?
+  city              String?
+  state             String?
+  country           String?
+  linkedin          String?
+  website           String?
+  description       String?
+  createdById       String?
+  createdBy         User?        @relation("ContactCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  deletedAt         DateTime?
+
+  convertedFromLead Lead?          @relation("LeadConvertedContact")
+  deals             Deal[]
+  quotes            Quote[]
+  activities        Activity[]
+  tasks             Task[]
+  notes             Note[]
+  attachments       Attachment[]
+  emails            Email[]
+  calendarEvents    CalendarEvent[]
+
+  @@unique([organizationId, contactNumber])
+  @@index([organizationId, companyId])
+  @@index([organizationId, ownerId])
+  @@index([organizationId, deletedAt])
+  @@index([organizationId, email])
+}
+
+model Company {
+  id                String       @id @default(cuid())
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  companyNumber     String
+  name              String
+  website           String?
+  industry          String?
+  size              String?
+  annualRevenue     Float?
+  phone             String?
+  email             String?
+  address           String?
+  city              String?
+  state             String?
+  country           String?
+  taxNumber         String?
+  ownerId           String?
+  owner             User?        @relation("CompanyOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  description       String?
+  createdById       String?
+  createdBy         User?        @relation("CompanyCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  deletedAt         DateTime?
+
+  contacts          Contact[]
+  convertedFromLead Lead?          @relation("LeadConvertedCompany")
+  deals             Deal[]
+  quotes            Quote[]
+  activities        Activity[]
+  tasks             Task[]
+  notes             Note[]
+  attachments       Attachment[]
+  emails            Email[]
+  calendarEvents    CalendarEvent[]
+
+  @@unique([organizationId, companyNumber])
+  @@index([organizationId, name])
+  @@index([organizationId, deletedAt])
+  @@index([organizationId, ownerId])
+}
+
+model Pipeline {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  description    String?
+  isDefault      Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  stages PipelineStage[]
+  deals  Deal[]
+
+  @@unique([organizationId, name])
+}
+
+model PipelineStage {
+  id          String   @id @default(cuid())
+  pipelineId  String
+  pipeline    Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+  name        String
+  color       String
+  probability Int      @default(0)
+  position    Int      @default(0)
+  isWon       Boolean  @default(false)
+  isLost      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  deals       Deal[]              @relation("DealStage")
+  historyFrom DealStageHistory[]  @relation("HistoryFromStage")
+  historyTo   DealStageHistory[]  @relation("HistoryToStage")
+
+  @@index([pipelineId, position])
+}
+
+model Deal {
+  id                String       @id @default(cuid())
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  dealNumber        String
+  name              String
+  leadId            String?
+  lead              Lead?        @relation("DealLead", fields: [leadId], references: [id], onDelete: SetNull)
+  contactId         String?
+  contact           Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyId         String?
+  company           Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  ownerId           String?
+  owner             User?        @relation("DealOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  pipelineId        String
+  pipeline          Pipeline     @relation(fields: [pipelineId], references: [id], onDelete: Restrict)
+  stageId           String
+  stage             PipelineStage @relation("DealStage", fields: [stageId], references: [id], onDelete: Restrict)
+  value             Float        @default(0)
+  currency          String       @default("USD")
+  probability       Int          @default(0)
+  expectedCloseDate DateTime?
+  source            String?
+  type              String?
+  priority          String       @default("MEDIUM")
+  description       String?
+  wonAt             DateTime?
+  lostAt            DateTime?
+  lostReason        String?
+  convertedFromLead Lead?        @relation("LeadConvertedDeal")
+  createdById       String?
+  createdBy         User?        @relation("DealCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  deletedAt         DateTime?
+
+  products       DealProduct[]
+  quotes         Quote[]
+  stageHistory   DealStageHistory[]
+  activities     Activity[]
+  tasks          Task[]
+  notes          Note[]
+  attachments    Attachment[]
+  emails         Email[]
+  calendarEvents CalendarEvent[]
+
+  @@unique([organizationId, dealNumber])
+  @@index([organizationId, stageId])
+  @@index([organizationId, pipelineId])
+  @@index([organizationId, ownerId])
+  @@index([organizationId, deletedAt])
+  @@index([organizationId, wonAt])
+  @@index([organizationId, expectedCloseDate])
+}
+
+model DealProduct {
+  id              String   @id @default(cuid())
+  dealId          String
+  deal            Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  productId       String
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity        Float    @default(1)
+  unitPrice       Float    @default(0)
+  discountPercent Float    @default(0)
+  taxRate         Float    @default(0)
+  createdAt       DateTime @default(now())
+
+  @@unique([dealId, productId])
+}
+
+model DealStageHistory {
+  id             String         @id @default(cuid())
+  dealId         String
+  deal           Deal           @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  fromStageId    String?
+  fromStage      PipelineStage? @relation("HistoryFromStage", fields: [fromStageId], references: [id], onDelete: SetNull)
+  toStageId      String
+  toStage        PipelineStage  @relation("HistoryToStage", fields: [toStageId], references: [id], onDelete: Restrict)
+  fromProbability Int?
+  toProbability  Int?
+  changedById    String?
+  changedBy      User?          @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  note           String?
+  createdAt      DateTime       @default(now())
+
+  @@index([dealId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Productivity: activities, tasks, calendar, notes, attachments
+// ---------------------------------------------------------------------------
+
+model Activity {
+  id              String       @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  type            String
+  title           String
+  description     String?
+  leadId          String?
+  lead            Lead?        @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  contactId       String?
+  contact         Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyId       String?
+  company         Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  dealId          String?
+  deal            Deal?        @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  assignedToId    String?
+  assignedTo      User?        @relation("ActivityAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdById     String?
+  createdBy       User?        @relation("ActivityCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  startAt         DateTime?
+  dueAt           DateTime?
+  completedAt     DateTime?
+  priority        String       @default("MEDIUM")
+  status          String       @default("PENDING")
+  reminderAt      DateTime?
+  outcome         String?
+  durationMinutes Int?
+  direction       String?
+  callResult      String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([organizationId, status])
+  @@index([organizationId, dueAt])
+  @@index([organizationId, type])
+  @@index([organizationId, assignedToId])
+}
+
+model Task {
+  id              String       @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  title           String
+  description     String?
+  status          String       @default("NOT_STARTED")
+  priority        String       @default("MEDIUM")
+  dueDate         DateTime?
+  reminderAt      DateTime?
+  assignedToId    String?
+  assignedTo      User?        @relation("TaskAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdById     String?
+  createdBy       User?        @relation("TaskCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  leadId          String?
+  lead            Lead?        @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  contactId       String?
+  contact         Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyId       String?
+  company         Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  dealId          String?
+  deal            Deal?        @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  recurrence      String       @default("NONE")
+  recurrenceUntil DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  deletedAt       DateTime?
+
+  comments    TaskComment[]
+  notes       Note[]
+  attachments Attachment[]
+
+  @@index([organizationId, status])
+  @@index([organizationId, dueDate])
+  @@index([organizationId, assignedToId])
+  @@index([organizationId, deletedAt])
+}
+
+model TaskComment {
+  id        String   @id @default(cuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([taskId, createdAt])
+}
+
+model CalendarEvent {
+  id              String       @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  title           String
+  description     String?
+  type            String       @default("MEETING")
+  startAt         DateTime
+  endAt           DateTime
+  allDay          Boolean      @default(false)
+  location        String?
+  meetingUrl      String?
+  recurrence      String       @default("NONE")
+  recurrenceUntil DateTime?
+  notes           String?
+  outcome         String?
+  ownerId         String
+  owner           User         @relation("EventOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  leadId          String?
+  lead            Lead?        @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  contactId       String?
+  contact         Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyId       String?
+  company         Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  dealId          String?
+  deal            Deal?        @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  attendees EventAttendee[]
+
+  @@index([organizationId, startAt])
+  @@index([organizationId, ownerId])
+}
+
+model EventAttendee {
+  id      String        @id @default(cuid())
+  eventId String
+  event   CalendarEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  userId  String?
+  user    User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name    String?
+  email   String?
+  status  String        @default("PENDING")
+
+  @@index([eventId])
+}
+
+model Note {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  body           String
+  authorId       String
+  author         User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  leadId         String?
+  lead           Lead?        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  contactId      String?
+  contact        Contact?     @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  companyId      String?
+  company        Company?     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  dealId         String?
+  deal           Deal?        @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  taskId         String?
+  task           Task?        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, leadId])
+  @@index([organizationId, contactId])
+  @@index([organizationId, companyId])
+  @@index([organizationId, dealId])
+}
+
+model Attachment {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  fileName       String
+  mimeType       String
+  size           Int
+  storageKey     String
+  uploadedById   String
+  uploadedBy     User         @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+  leadId         String?
+  lead           Lead?        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  contactId      String?
+  contact        Contact?     @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  companyId      String?
+  company        Company?     @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  dealId         String?
+  deal           Deal?        @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  quoteId        String?
+  quote          Quote?       @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  taskId         String?
+  task           Task?        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, dealId])
+  @@index([organizationId, leadId])
+}
+
+// ---------------------------------------------------------------------------
+// Catalog, quotations, email
+// ---------------------------------------------------------------------------
+
+model Product {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  sku            String
+  description    String?
+  category       String?
+  type           String       @default("PRODUCT")
+  unitPrice      Float        @default(0)
+  costPrice      Float        @default(0)
+  currency       String       @default("USD")
+  taxRate        Float        @default(0)
+  status         String       @default("ACTIVE")
+  imageUrl       String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  quoteItems    QuoteItem[]
+  dealProducts  DealProduct[]
+
+  @@unique([organizationId, sku])
+  @@index([organizationId, category])
+  @@index([organizationId, deletedAt])
+}
+
+model Quote {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  quoteNumber    String
+  title          String
+  dealId         String?
+  deal           Deal?        @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  contactId      String?
+  contact        Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyId      String?
+  company        Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  ownerId        String
+  owner          User         @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  status         String       @default("DRAFT")
+  currency       String       @default("USD")
+  issueDate      DateTime     @default(now())
+  validUntil     DateTime?
+  subtotal       Float        @default(0)
+  discountTotal  Float        @default(0)
+  taxTotal       Float        @default(0)
+  grandTotal     Float        @default(0)
+  terms          String?
+  notes          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  items       QuoteItem[]
+  attachments Attachment[]
+  emails      Email[]
+
+  @@unique([organizationId, quoteNumber])
+  @@index([organizationId, status])
+  @@index([organizationId, deletedAt])
+}
+
+model QuoteItem {
+  id              String   @id @default(cuid())
+  quoteId         String
+  quote           Quote    @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  productId       String?
+  product         Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  name            String
+  description     String?
+  quantity        Float    @default(1)
+  unitPrice       Float    @default(0)
+  discountPercent Float    @default(0)
+  taxRate         Float    @default(0)
+  lineTotal       Float    @default(0)
+  position        Int      @default(0)
+
+  @@index([quoteId])
+}
+
+model Email {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  to             String
+  cc             String?
+  bcc            String?
+  subject        String
+  bodyHtml       String
+  bodyText       String?
+  status         String       @default("QUEUED")
+  error          String?
+  messageId      String?
+  sentAt         DateTime?
+  leadId         String?
+  lead           Lead?        @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  contactId      String?
+  contact        Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  companyId      String?
+  company        Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  dealId         String?
+  deal           Deal?        @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  quoteId        String?
+  quote          Quote?       @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, contactId])
+  @@index([organizationId, leadId])
+}
+
+model EmailTemplate {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  subject        String
+  body           String
+  category       String?
+  createdById    String?
+  createdBy      User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId])
+}
+
+model EmailSignature {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  body           String
+  isDefault      Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, userId])
+}
+
+model SmtpConfig {
+  id               String       @id @default(cuid())
+  organizationId   String       @unique
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  host             String
+  port             Int          @default(587)
+  secure           Boolean      @default(false)
+  username         String
+  passwordEncrypted String
+  fromName         String
+  fromEmail        String
+  isEnabled        Boolean      @default(true)
+  lastTestedAt     DateTime?
+  lastTestStatus   String?
+  lastTestMessage  String?
+  updatedAt        DateTime     @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Notifications, automation, customization, audit
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type           String
+  title          String
+  body           String?
+  link           String?
+  readAt         DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([userId, readAt])
+  @@index([organizationId, createdAt])
+}
+
+model Automation {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  description    String?
+  triggerType    String
+  conditions     String       @default("{\"logic\":\"AND\",\"rules\":[]}")
+  actions        String       @default("[]")
+  isActive       Boolean      @default(true)
+  runCount       Int          @default(0)
+  lastRunAt      DateTime?
+  createdById    String?
+  createdBy      User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  executions AutomationExecution[]
+
+  @@index([organizationId, triggerType, isActive])
+}
+
+model AutomationExecution {
+  id                String       @id @default(cuid())
+  automationId      String
+  automation        Automation   @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  status            String
+  triggerType       String
+  triggerRecordType String?
+  triggerRecordId   String?
+  payload           String?
+  log               String?
+  error             String?
+  attempt           Int          @default(1)
+  durationMs        Int          @default(0)
+  dedupeKey         String?      @unique
+  createdAt         DateTime     @default(now())
+
+  @@index([automationId, createdAt])
+  @@index([organizationId, createdAt])
+}
+
+model CustomField {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  module         String
+  name           String
+  label          String
+  fieldType      String
+  options        String       @default("[]")
+  isRequired     Boolean      @default(false)
+  defaultValue   String?
+  position       Int          @default(0)
+  isVisible      Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  values CustomFieldValue[]
+
+  @@unique([organizationId, module, name])
+  @@index([organizationId, module, position])
+}
+
+model CustomFieldValue {
+  id            String      @id @default(cuid())
+  customFieldId String
+  customField   CustomField @relation(fields: [customFieldId], references: [id], onDelete: Cascade)
+  recordId      String
+  value         String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([customFieldId, recordId])
+  @@index([recordId])
+}
+
+model Tag {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  color          String       @default("#7657F6")
+  createdAt      DateTime     @default(now())
+
+  recordTags RecordTag[]
+
+  @@unique([organizationId, name])
+}
+
+model RecordTag {
+  id         String   @id @default(cuid())
+  tagId      String
+  tag        Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+  recordType String
+  recordId   String
+  createdAt  DateTime @default(now())
+
+  @@unique([tagId, recordType, recordId])
+  @@index([recordType, recordId])
+}
+
+model LeadScoringRule {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  field          String
+  operator       String
+  value          String?
+  points         Int
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId])
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String?
+  user           User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  actorName      String?
+  actorEmail     String?
+  action         String
+  module         String
+  recordId       String?
+  recordLabel    String?
+  before         String?
+  after          String?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, module])
+}
+
+model SavedReport {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  reportType     String
+  filters        String       @default("{}")
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, userId])
+}
+
+model LookupOption {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  type           String
+  name           String
+  color          String?
+  position       Int          @default(0)
+  isDefault      Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, type, name])
+  @@index([organizationId, type, position])
+}
+
+model SalesTarget {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String?
+  user           User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  teamId         String?
+  team           Team?        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  period         String
+  amount         Float
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, period])
+  @@index([userId, period])
+}
+
+model Job {
+  id          String    @id @default(cuid())
+  organizationId String?
+  type        String
+  payload     String
+  status      String    @default("PENDING")
+  runAt       DateTime  @default(now())
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3)
+  lastError   String?
+  lockedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, runAt])
+}
